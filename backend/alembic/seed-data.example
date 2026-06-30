@@ -1,0 +1,18 @@
+-- Copy this file to backend/alembic/seed-data and replace all placeholder values.
+-- Keep real seed-data out of git because it can contain client secrets and private keys.
+-- App keys are optional here. If omitted, backend/bootstrap.py creates RS512 app_key rows.
+
+INSERT INTO app
+(uid, name, client_id, client_secret, allowed_ips, created_at, updated_at)
+VALUES
+(1, 'Auth Console', 'change_me_client_id', 'change_me_client_secret', '["127.0.0.1"]', '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+
+INSERT INTO `user`
+(uid, email, password_hash, name, created_at, updated_at)
+VALUES
+(1, 'admin@example.com', 'replace_with_pbkdf2_sha512_hash', 'Admin User', '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+
+INSERT INTO app_user
+(app_uid, user_uid, is_admin, created_at, updated_at)
+VALUES
+(1, 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');

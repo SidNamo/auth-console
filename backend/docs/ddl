@@ -1,0 +1,90 @@
+-- Current schema summary for the auth backend.
+-- Source of truth is Alembic under backend/alembic/versions.
+
+-- 20260625_000001_create_auth_tables.py
+-- Apps that can issue and verify tokens.
+CREATE TABLE `app` (
+  `uid` bigint NOT NULL AUTO_INCREMENT,
+  `name` varchar(100) NOT NULL,
+  `client_id` varchar(64) NOT NULL,
+  `client_secret` varchar(255) DEFAULT NULL,
+  `allowed_ips` json DEFAULT NULL,
+  `access_token_expire_minutes` int NOT NULL DEFAULT 5,
+  `refresh_token_expire_days` int NOT NULL DEFAULT 15,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`uid`),
+  UNIQUE KEY `uq_app_client_id` (`client_id`)
+);
+
+-- RS512 signing keys per app.
+-- private_key is used only for signing. JWKS exposes public_key only.
+-- signing_enabled=false keys can remain usable for verification until expired_at.
+CREATE TABLE `app_key` (
+  `app_uid` bigint NOT NULL,
+  `kid` varchar(128) NOT NULL,
+  `alg` varchar(32) NOT NULL DEFAULT 'RS512',
+  `use` varchar(16) NOT NULL DEFAULT 'sig',
+  `signing_enabled` tinyint(1) NOT NULL DEFAULT 1,
+  `public_key` text NOT NULL,
+  `private_key` text NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `expired_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`app_uid`, `kid`),
+  KEY `ix_appkey_app` (`app_uid`),
+  CONSTRAINT `fk_appkey_app`
+    FOREIGN KEY (`app_uid`) REFERENCES `app` (`uid`) ON DELETE CASCADE
+);
+
+-- Issued access/refresh token history.
+-- token_hash stores SHA-512 hash of the token string, not the token itself.
+CREATE TABLE `token` (
+  `app_uid` bigint NOT NULL,
+  `typ` varchar(16) NOT NULL,
+  `unique_key` varchar(128) NOT NULL,
+  `session_id` varchar(255) NOT NULL DEFAULT '',
+  `jti` varchar(128) NOT NULL,
+  `token_hash` varchar(255) NOT NULL,
+  `meta` json DEFAULT NULL,
+  `revoked` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `expired_at` datetime NOT NULL,
+  PRIMARY KEY (`jti`),
+  KEY `ix_token_app_key_session_typ` (`app_uid`, `unique_key`, `session_id`, `typ`),
+  CONSTRAINT `fk_token_app`
+    FOREIGN KEY (`app_uid`) REFERENCES `app` (`uid`) ON DELETE CASCADE
+);
+
+-- 20260626_000003_create_console_tables.py
+-- Console users.
+CREATE TABLE `user` (
+  `uid` bigint NOT NULL AUTO_INCREMENT,
+  `email` varchar(255) NOT NULL,
+  `password_hash` varchar(255) NOT NULL,
+  `name` varchar(100) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`uid`),
+  UNIQUE KEY `uq_user_email` (`email`)
+);
+
+-- App membership and admin permission.
+CREATE TABLE `app_user` (
+  `app_uid` bigint NOT NULL,
+  `user_uid` bigint NOT NULL,
+  `is_admin` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`app_uid`, `user_uid`),
+  KEY `ix_app_user_user_uid` (`user_uid`),
+  CONSTRAINT `fk_app_user_app`
+    FOREIGN KEY (`app_uid`) REFERENCES `app` (`uid`) ON DELETE CASCADE,
+  CONSTRAINT `fk_app_user_user`
+    FOREIGN KEY (`user_uid`) REFERENCES `user` (`uid`) ON DELETE CASCADE
+);
+
+-- Additional migrations:
+-- 20260625_000002_backfill_app_token_expiry_defaults.py
+--   Backfills token expiry defaults for existing app rows.
+-- 20260629_000004_seed_console_admin_user.py
+--   Seeds the initial console admin user/app membership when configured.

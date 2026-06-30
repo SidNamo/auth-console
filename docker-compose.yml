@@ -1,0 +1,67 @@
+services:
+  traefik:
+    container_name: auth-traefik
+    image: traefik:v3
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "8080:80"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+
+  backend:
+    container_name: auth-backend
+    build:
+      context: ./backend
+      args:
+        SYSTEM: ${SYSTEM}
+        BACKEND_BASE_PATH: ${BACKEND_BASE_PATH}
+    env_file:
+      - ./backend/.env.${SYSTEM}
+    environment:
+      SYSTEM: ${SYSTEM}
+      BACKEND_BASE_PATH: ${BACKEND_BASE_PATH}
+      TIMEZONE: ${TIMEZONE}
+    volumes:
+      - ./backend/logs:/app/logs
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.backend.rule=PathPrefix(`${BACKEND_BASE_PATH}`)"
+      - "traefik.http.routers.backend.entrypoints=web"
+      - "traefik.http.routers.backend.priority=100"
+      - "traefik.http.services.backend.loadbalancer.server.port=80"
+      - "traefik.http.middlewares.backend-strip.stripprefix.prefixes=${BACKEND_BASE_PATH}"
+      - "traefik.http.routers.backend.middlewares=backend-strip"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 10
+
+  frontend:
+    container_name: auth-frontend
+    build:
+      context: ./frontend
+      args:
+        SYSTEM: ${SYSTEM}
+        FRONTEND_BASE_PATH: ${FRONTEND_BASE_PATH}
+        NEXT_PUBLIC_FRONTEND_BASE_PATH: ${FRONTEND_BASE_PATH}
+        NEXT_PUBLIC_BACKEND_BASE_PATH: ${BACKEND_BASE_PATH}
+        NEXT_PUBLIC_TIMEZONE: ${TIMEZONE}
+        BACKEND_INTERNAL_URL: http://backend
+    env_file:
+      - ./frontend/.env.${SYSTEM}
+    environment:
+      FRONTEND_BASE_PATH: ${FRONTEND_BASE_PATH}
+      NEXT_PUBLIC_FRONTEND_BASE_PATH: ${FRONTEND_BASE_PATH}
+      NEXT_PUBLIC_BACKEND_BASE_PATH: ${BACKEND_BASE_PATH}
+      NEXT_PUBLIC_TIMEZONE: ${TIMEZONE}
+      BACKEND_INTERNAL_URL: http://backend
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=PathPrefix(`${FRONTEND_BASE_PATH}`)"
+      - "traefik.http.routers.frontend.entrypoints=web"
+      - "traefik.http.routers.frontend.priority=10"
+      - "traefik.http.services.frontend.loadbalancer.server.port=3000"

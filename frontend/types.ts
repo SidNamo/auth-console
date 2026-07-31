@@ -66,6 +66,7 @@ export type TokenRow = {
   typ: string;
   unique_key: string;
   session_id: string;
+  meta: Record<string, unknown> | null;
   revoked: boolean;
   created_at: string;
   expired_at: string;

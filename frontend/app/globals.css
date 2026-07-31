@@ -529,6 +529,33 @@ label {
   stroke-width: 1;
 }
 
+.chart-volume-bar {
+  fill: #aeb8c4;
+}
+
+.chart-hit-area {
+  fill: transparent;
+  cursor: crosshair;
+  pointer-events: all;
+}
+
+.chart-tooltip rect {
+  fill: #ffffff;
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.chart-tooltip text {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.chart-tooltip .chart-tooltip-value {
+  fill: var(--text);
+  font-weight: 900;
+}
+
 .chart-axis-text {
   fill: var(--muted);
   font-size: 11px;
@@ -761,6 +788,24 @@ td code {
   font-size: 12px;
 }
 
+.token-row {
+  cursor: pointer;
+}
+
+.token-row:hover,
+.token-row:focus {
+  background: #f8fbfd;
+  outline: none;
+}
+
+.token-row:focus {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.session-preview code {
+  color: var(--muted);
+}
+
 .status {
   display: inline-flex;
   align-items: center;
@@ -831,6 +876,12 @@ td code {
   overflow: auto;
 }
 
+.token-modal {
+  width: min(720px, 100%);
+  max-height: calc(100vh - 36px);
+  overflow: auto;
+}
+
 .modal-header,
 .modal-actions {
   display: flex;
@@ -846,6 +897,78 @@ td code {
 
 .modal-actions {
   justify-content: flex-end;
+}
+
+.token-modal-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.token-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.token-detail-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.token-detail-field > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.token-detail-value {
+  grid-template-columns: minmax(0, 1fr) 38px;
+}
+
+.token-detail-value code,
+.token-detail-readonly code {
+  display: block;
+  min-height: 38px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 10px 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+}
+
+.token-expire-section,
+.token-metadata-section {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.token-metadata-table th,
+.token-metadata-table td {
+  width: 50%;
+  vertical-align: top;
+}
+
+.token-metadata-table th {
+  color: var(--text);
+  font-size: 12px;
+  text-transform: none;
+}
+
+.token-metadata-table td code {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.token-metadata-section .empty.compact {
+  min-height: 72px;
 }
 
 .management-grid {
@@ -995,6 +1118,7 @@ td code {
 
   .dense-grid,
   .secret-grid,
+  .token-detail-grid,
   .two-grid,
   .filter-row,
   .token-filter-row {

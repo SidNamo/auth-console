@@ -39,6 +39,16 @@ signature = hex(hmac_sha512(raw_body, client_secret))
 
 ## Token API
 
+### `session_id` 보존 규칙
+
+`/refresh`, `/verify`, `/revoke`는 token claim 또는 요청 body의 `session_id`를 기준으로 같은 browser/app session을 식별한다. WEB/BFF에서 연결이 끊겼다가 다시 붙는 과정에서 매번 새 `session_id`를 만들면 기존 token pair의 `session_id`와 달라져 refresh, verify, session 단위 revoke가 정상 동작하지 않을 수 있다.
+
+WEB은 현재 구현처럼 서버가 발급했거나 최초 생성한 `session_id`를 HttpOnly cookie에 저장하고, 이후 같은 browser session에서는 저장된 cookie 값을 재사용해야 한다. `/token` 재발급 요청에도 기존 cookie의 `session_id`를 전달하고, `/revoke`를 session scope로 호출할 때도 해당 cookie의 `session_id`를 사용한다. 브라우저에는 access token, refresh token, session id를 직접 노출하지 않고 BFF가 cookie 기반으로 관리한다.
+
+`session_id` cookie의 만료는 refresh token 만료와 같게 두는 것을 권장한다. 현재 WEB/BFF는 access token, refresh token, session id를 암호화한 `auth_console_session` HttpOnly cookie에 저장하고, cookie `maxAge`를 token 응답의 `refresh_expires_in`으로 설정한다. `session_id` 자체는 인증 수단이 아니므로 더 긴 수명 또는 session cookie로 저장하는 것도 가능하지만, 실제 인증은 반드시 access/refresh token의 서명, 만료, revoke 상태로 판단해야 하며 logout 또는 session revoke 시 cookie를 삭제해야 한다.
+
+`/refresh` 성공 시에도 응답의 access token, refresh token, `session_id`, `refresh_expires_in`을 기준으로 cookie를 다시 저장해야 한다. 현재는 같은 session이 유지되도록 동일한 `session_id`가 반환되지만, client/BFF는 응답값을 기준으로 cookie 내용을 갱신해 refresh token 교체와 cookie 만료 시간이 함께 반영되도록 해야 한다.
+
 ### `POST /token`
 
 새 access token과 refresh token을 발급한다. 같은 `client_id`, `unique_key`, `session_id`의 active token이 이미 있으면 먼저 revoke 처리한 뒤 새 token pair를 저장한다.
@@ -79,6 +89,7 @@ Response:
 ### `POST /refresh`
 
 refresh token으로 같은 `session_id`의 새 token pair를 발급한다. 성공 시 기존 active token은 session 단위로 revoke된다.
+성공 응답을 받은 client/BFF는 새 access token, refresh token, `session_id`, `refresh_expires_in`으로 session cookie를 갱신해야 한다.
 
 Request:
 
@@ -105,7 +116,7 @@ refresh token이 만료, revoke, 누락, hash mismatch 상태이면 해당 `uniq
 
 ### `POST /verify`
 
-access token을 backend DB까지 포함해서 검증한다. 현재 frontend BFF는 가능한 경우 이 API 대신 `/jwks.json` 기반 RS512 검증을 먼저 사용한다.
+access token을 backend DB까지 포함해서 검증한다. `/jwks.json` 기반 검증은 client/BFF가 token 서명과 claim을 직접 확인하는 용도이고, `/verify`는 revoke 여부, DB token row 존재 여부, token hash 일치 여부까지 server-side로 확인해야 할 때 사용한다.
 
 Request:
 
@@ -185,6 +196,60 @@ Response:
   ]
 }
 ```
+
+#### JWKS로 token 검증하기
+
+WEB/BFF 또는 외부 client는 `/jwks.json`으로 받은 public key set을 사용해 access token 또는 refresh token의 RS512 서명과 주요 claim을 직접 검증할 수 있다. 이 방식은 token 원문을 backend `/verify`로 보내지 않고 client 측에서 정상 token인지 판단할 때 사용한다.
+
+검증 절차:
+
+1. `GET /jwks.json`을 호출하면서 `X-Client-Id: <client_id>`를 전달한다.
+2. JWT header의 `kid`와 JWKS `keys[].kid`가 일치하는 public key를 찾는다.
+3. 해당 public key로 RS512 서명을 검증한다.
+4. JWT claim의 `iss`가 `auth-server`인지 확인한다.
+5. JWT claim의 `aud`가 요청 app의 `client_id`인지 확인한다.
+6. JWT claim의 `typ`가 사용 목적과 맞는지 확인한다. access token이면 `access`, refresh token이면 `refresh`여야 한다.
+7. JWT `exp`가 현재 시각보다 이후인지 확인한다.
+8. `sub`, `unique_key`, `session_id`, `jti`, `iat`, `exp` claim이 존재하는지 확인한다.
+
+현재 WEB/BFF 방식의 TypeScript 예시:
+
+```ts
+import { createLocalJWKSet, jwtVerify } from "jose";
+
+async function verifyWithJwks(token: string, clientId: string, expectedTyp: "access" | "refresh") {
+  const jwksResponse = await fetch(`${AUTH_BASE_URL}/jwks.json`, {
+    headers: { "X-Client-Id": clientId },
+  });
+  if (!jwksResponse.ok) {
+    throw new Error("JWKS request failed");
+  }
+
+  const jwks = await jwksResponse.json();
+  const { payload } = await jwtVerify(token, createLocalJWKSet(jwks), {
+    issuer: "auth-server",
+    audience: clientId,
+  });
+
+  if (payload.typ !== expectedTyp) {
+    throw new Error("Invalid token type");
+  }
+  if (
+    typeof payload.sub !== "string" ||
+    typeof payload.unique_key !== "string" ||
+    typeof payload.session_id !== "string" ||
+    typeof payload.jti !== "string" ||
+    typeof payload.iat !== "number" ||
+    typeof payload.exp !== "number"
+  ) {
+    throw new Error("Missing required token claims");
+  }
+
+  return payload;
+}
+```
+
+JWKS 검증은 token이 해당 app의 private key로 서명되었고 claim이 유효한지 확인하는 client-side 검증이다. 반면 `/verify`는 backend가 DB의 token row 존재 여부, token hash 일치 여부, revoke 여부까지 포함해 확인하는 server-side 검증이다. 즉, JWKS 검증은 빠른 로컬 검증에 적합하고, revoke 상태까지 확정해야 하는 요청은 `/verify`를 사용한다.
 
 ### `POST /keys/rotate`
 
@@ -280,7 +345,7 @@ Payload:
 | `GET` | `/console/tokens` | 모든 연결 app의 최근 token 목록. `app_uid`, `q`, `typ`, `active_only`, `limit<=100` |
 | `GET` | `/console/apps/{app_uid}/tokens` | 특정 app token 목록. `unique_key`, `session_id`, `typ`, `active_only`, `limit<=500` |
 | `POST` | `/console/apps/{app_uid}/tokens/revoke` | app, user, session 범위 token revoke |
-| `GET` | `/console/usage` | app별 access token 발급 count. `bucket=month|day|hour|minute` |
+| `GET` | `/console/usage` | app별 access token 발급 count. `bucket=month|day|hour|minute`. 집계 범위는 month 최근 12개월, day 최근 30일, hour 최근 24시간, minute 최근 1시간 |
 
 ## Console 주요 스키마
 

@@ -764,7 +764,33 @@ def _usage_window(bucket: str) -> tuple[str, timedelta]:
     if bucket == "hour":
         return "%Y-%m-%d %H:00", timedelta(hours=24)
     if bucket == "minute":
-        return "%Y-%m-%d %H:%i", timedelta(minutes=60)
+        return "%Y-%m-%d %H:%i", timedelta(hours=1)
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="bucket must be one of month, day, hour, minute",
+    )
+
+
+def _shift_month(value, offset: int):
+    month_index = value.year * 12 + value.month - 1 + offset
+    year = month_index // 12
+    month = month_index % 12 + 1
+    return value.replace(year=year, month=month)
+
+
+def _usage_bucket_series(bucket: str, now) -> list[str]:
+    if bucket == "month":
+        base = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return [_shift_month(base, -offset).strftime("%Y-%m") for offset in range(11, -1, -1)]
+    if bucket == "day":
+        base = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return [(base - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(29, -1, -1)]
+    if bucket == "hour":
+        base = now.replace(minute=0, second=0, microsecond=0)
+        return [(base - timedelta(hours=offset)).strftime("%Y-%m-%d %H:00") for offset in range(24, -1, -1)]
+    if bucket == "minute":
+        base = now.replace(second=0, microsecond=0)
+        return [(base - timedelta(minutes=offset)).strftime("%Y-%m-%d %H:%M") for offset in range(60, -1, -1)]
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="bucket must be one of month, day, hour, minute",
@@ -783,7 +809,9 @@ async def list_usage(
     if not app_ids:
         return UsageResponse(bucket=bucket, items=[])
 
-    started_at = timezone_server_now() - window
+    now = timezone_server_now()
+    started_at = now - window
+    bucket_series = _usage_bucket_series(bucket, now)
     bucket_expr = func.date_format(Token.created_at, date_format).label("bucket")
     result = await db.execute(
         select(Token.app_uid, bucket_expr, func.count().label("count"))
@@ -796,15 +824,17 @@ async def list_usage(
         .order_by(bucket_expr)
     )
 
-    by_app: dict[int, list[UsagePointResponse]] = {app_uid: [] for app_uid in app_ids}
+    counts_by_app: dict[int, dict[str, int]] = {app_uid: {} for app_uid in app_ids}
     for app_uid, bucket_value, count in result.all():
-        by_app.setdefault(app_uid, []).append(
-            UsagePointResponse(bucket=str(bucket_value), count=int(count or 0))
-        )
+        counts_by_app.setdefault(app_uid, {})[str(bucket_value)] = int(count or 0)
 
     items = []
     for app in apps:
-        points = by_app.get(app.uid, [])
+        app_counts = counts_by_app.get(app.uid, {})
+        points = [
+            UsagePointResponse(bucket=bucket_value, count=app_counts.get(bucket_value, 0))
+            for bucket_value in bucket_series
+        ]
         items.append(
             AppUsageResponse(
                 app_uid=app.uid,

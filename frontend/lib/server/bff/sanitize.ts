@@ -16,7 +16,7 @@ function sanitizeTokenRow(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
   }
-  const { jti: _jti, meta: _meta, ...rest } = value as Record<string, unknown>;
+  const { jti: _jti, ...rest } = value as Record<string, unknown>;
   return rest;
 }
 

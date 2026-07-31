@@ -24,6 +24,7 @@ import type {
   KeyExpireResponse,
   KeyRotateResponse,
   TokenList,
+  TokenRow,
   UsageBucket,
   UsageResponse,
 } from "../../types";
@@ -40,13 +41,36 @@ const BUCKET_OPTIONS: { value: UsageBucket; label: string }[] = [
   { value: "minute", label: "Minute" },
 ];
 
+const USAGE_RANGE_LABELS: Record<UsageBucket, string> = {
+  month: "last 12 months",
+  day: "last 30 days",
+  hour: "last 24 hours",
+  minute: "last 1 hour",
+};
+
 type TokenStatusFilter = "all" | "active" | "inactive";
+type TokenRevokeScope = "app" | "unique_key" | "session_id";
+
+type ConsoleTokenRevokeResponse = {
+  app_uid: number;
+  unique_key: string | null;
+  session_id: string | null;
+  scope: string;
+  revoked_count: number;
+};
 
 function activeStatus(row: { revoked: boolean; expired_at: string }): string {
   if (row.revoked) {
     return "revoked";
   }
   return parseApiDate(row.expired_at).getTime() > Date.now() ? "active" : "expired";
+}
+
+function tokenStatusClass(status: string): string {
+  if (status === "active") {
+    return "ok";
+  }
+  return status === "revoked" ? "danger" : "off";
 }
 
 function appKeyExpired(key: AppKey): boolean {
@@ -104,7 +128,9 @@ export default function ConsolePage() {
   const [tokenTyp, setTokenTyp] = useState("");
   const [tokenStatus, setTokenStatus] = useState<TokenStatusFilter>("active");
   const [usageBucket, setUsageBucket] = useState<UsageBucket>("minute");
-  const [shownSessionIds, setShownSessionIds] = useState<Record<string, boolean>>({});
+  const [selectedToken, setSelectedToken] = useState<TokenRow | null>(null);
+  const [tokenModalNotice, setTokenModalNotice] = useState<string | null>(null);
+  const [tokenModalError, setTokenModalError] = useState<string | null>(null);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [manageModalOpen, setManageModalOpen] = useState(false);
@@ -204,7 +230,6 @@ export default function ConsolePage() {
       ]);
       setApps(nextApps);
       setDashboardTokens(nextTokens);
-      setShownSessionIds({});
       setUsage(nextUsage);
       setSelectedAppUid((current) =>
         current && nextApps.some((app) => app.uid === current) ? current : nextApps[0]?.uid ?? null,
@@ -583,15 +608,27 @@ export default function ConsolePage() {
     saveSession(null);
     setApps([]);
     setDashboardTokens({ items: [], count: 0 });
-    setShownSessionIds({});
     setUsage({ bucket: "minute", items: [] });
     setSelectedAppUid(null);
+    closeTokenModal();
     setManageModalOpen(false);
     setManagedApp(null);
     setManagedAdmins([]);
     setManagedKeys([]);
     setManageNotice(null);
     setManageError(null);
+  }
+
+  function openTokenModal(token: TokenRow): void {
+    setSelectedToken(token);
+    setTokenModalNotice(null);
+    setTokenModalError(null);
+  }
+
+  function closeTokenModal(): void {
+    setSelectedToken(null);
+    setTokenModalNotice(null);
+    setTokenModalError(null);
   }
 
   async function logout(): Promise<void> {
@@ -620,17 +657,6 @@ export default function ConsolePage() {
     setManageModalOpen(false);
     setManageNotice(null);
     setManageError(null);
-  }
-
-  function tokenSessionKey(token: { app_uid: number; typ: string; session_id: string; created_at: string }, index: number): string {
-    return `${token.app_uid}:${token.typ}:${token.session_id}:${token.created_at}:${index}`;
-  }
-
-  function toggleSessionId(key: string): void {
-    setShownSessionIds((current) => ({
-      ...current,
-      [key]: !current[key],
-    }));
   }
 
   async function copyValue(
@@ -695,26 +721,204 @@ export default function ConsolePage() {
     );
   }
 
-  function renderSessionId(token: TokenList["items"][number], index: number) {
-    const key = tokenSessionKey(token, index);
-    const shown = Boolean(shownSessionIds[key]);
+  async function revokeSelectedToken(scope: TokenRevokeScope): Promise<void> {
+    if (!selectedToken) {
+      return;
+    }
+    const token = selectedToken;
+    const body: { timestamp: number; unique_key?: string; session_id?: string } = {
+      timestamp: unixTimestamp(),
+    };
+    if (scope === "unique_key" || scope === "session_id") {
+      body.unique_key = token.unique_key;
+    }
+    if (scope === "session_id") {
+      body.session_id = token.session_id;
+    }
+
+    setBusy(true);
+    setTokenModalNotice(null);
+    setTokenModalError(null);
+    try {
+      const response = await authed<ConsoleTokenRevokeResponse>(
+        `/console/apps/${token.app_uid}/tokens/revoke`,
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+        },
+      );
+      closeTokenModal();
+      await loadDashboard({ ensureSession: false });
+      setNotice(`Expired ${response.revoked_count} active token(s) by ${scope}`);
+    } catch (err) {
+      setTokenModalError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderTokenDetailValue(
+    label: string,
+    value: string,
+    copyLabel?: string,
+    successMessage?: string,
+  ) {
     return (
-      <div className="copyable-value table-value">
-        <button
-          className="code-toggle"
-          onClick={() => toggleSessionId(key)}
-          title={shown ? "Hide session_id" : "Show session_id"}
-          type="button"
-        >
-          <code>{shown ? token.session_id : maskHalf(token.session_id)}</code>
-        </button>
-        {renderCopyButton(
-          token.session_id,
-          "Copy session_id",
-          "session_id copied",
-          setNotice,
-          setError,
+      <div className="token-detail-field">
+        <span>{label}</span>
+        {copyLabel ? (
+          <div className="copyable-value token-detail-value">
+            <code>{value || "-"}</code>
+            {renderCopyButton(
+              value,
+              copyLabel,
+              successMessage || `${label} copied`,
+              setTokenModalNotice,
+              setTokenModalError,
+            )}
+          </div>
+        ) : (
+          <div className="token-detail-readonly">
+            <code>{value || "-"}</code>
+          </div>
         )}
+      </div>
+    );
+  }
+
+  function metadataValueText(value: unknown): string {
+    if (value === null) {
+      return "null";
+    }
+    if (typeof value === "string") {
+      return value;
+    }
+    if (typeof value === "number" || typeof value === "boolean") {
+      return String(value);
+    }
+    try {
+      return JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }
+
+  function renderMetadataTable(meta: TokenRow["meta"]) {
+    const rows = meta && typeof meta === "object" && !Array.isArray(meta) ? Object.entries(meta) : [];
+
+    return (
+      <section className="token-metadata-section">
+        <div className="section-title">
+          <h3>metadata(json)</h3>
+        </div>
+        {rows.length ? (
+          <div className="table-wrap token-metadata-table">
+            <table>
+              <tbody>
+                {rows.map(([key, value]) => (
+                  <tr key={key}>
+                    <th>{key}</th>
+                    <td>
+                      <code>{metadataValueText(value)}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty compact">No metadata</div>
+        )}
+      </section>
+    );
+  }
+
+  function renderTokenModal() {
+    if (!selectedToken) {
+      return null;
+    }
+
+    const token = selectedToken;
+    const app = appsByUid.get(token.app_uid);
+    const statusValue = activeStatus(token);
+    const canRevoke = app?.is_admin !== false;
+
+    return (
+      <div className="modal-backdrop" role="presentation" onMouseDown={closeTokenModal}>
+        <section
+          aria-modal="true"
+          className="modal token-modal"
+          role="dialog"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="modal-header">
+            <div>
+              <div className="token-modal-title">
+                <h2>Token detail</h2>
+                <span className={`status ${tokenStatusClass(statusValue)}`}>{statusValue}</span>
+              </div>
+              <span className="muted">{app?.name ?? `app ${token.app_uid}`} / {token.typ}</span>
+            </div>
+            <button className="ghost" onClick={closeTokenModal} type="button">
+              Close
+            </button>
+          </div>
+          {tokenModalNotice && <div className="alert">{tokenModalNotice}</div>}
+          {tokenModalError && <div className="alert danger-text">{tokenModalError}</div>}
+          {!canRevoke && (
+            <div className="alert danger-text">Admin permission is required to expire tokens for this app.</div>
+          )}
+          <div className="token-detail-grid">
+            {renderTokenDetailValue("App", `${app?.name ?? "unknown"} (uid ${token.app_uid})`)}
+            {renderTokenDetailValue(
+              "unique_key",
+              token.unique_key,
+              "Copy unique_key",
+              "unique_key copied",
+            )}
+            {renderTokenDetailValue(
+              "session_id",
+              token.session_id,
+              "Copy session_id",
+              "session_id copied",
+            )}
+            {renderTokenDetailValue("Type", token.typ)}
+            {renderTokenDetailValue("Created", formatDate(token.created_at, timeZone))}
+            {renderTokenDetailValue("Expired", formatDate(token.expired_at, timeZone))}
+          </div>
+          <section className="token-expire-section">
+            <div className="section-title">
+              <h3>Expire tokens</h3>
+            </div>
+            <div className="action-row">
+              <button
+                className="danger"
+                disabled={busy || !canRevoke}
+                onClick={() => void revokeSelectedToken("app")}
+                type="button"
+              >
+                Expire app
+              </button>
+              <button
+                className="danger"
+                disabled={busy || !canRevoke}
+                onClick={() => void revokeSelectedToken("unique_key")}
+                type="button"
+              >
+                Expire unique_key
+              </button>
+              <button
+                className="danger"
+                disabled={busy || !canRevoke}
+                onClick={() => void revokeSelectedToken("session_id")}
+                type="button"
+              >
+                Expire session_id
+              </button>
+            </div>
+          </section>
+          {renderMetadataTable(token.meta)}
+        </section>
       </div>
     );
   }
@@ -899,6 +1103,9 @@ export default function ConsolePage() {
           >
             Create app
           </button>
+          <button className="secondary" disabled={busy} onClick={() => void loadDashboard()} type="button">
+            Reload
+          </button>
           <span className="user-chip">{auth.user.email}</span>
           <button className="secondary" disabled={busy} onClick={() => void logout()} type="button">
             Logout
@@ -916,9 +1123,6 @@ export default function ConsolePage() {
                 <h2>1. Apps</h2>
                 <span className="muted">Latest {apps.length} of 100</span>
               </div>
-              <button className="secondary" disabled={busy} onClick={() => void loadDashboard()} type="button">
-                Reload
-              </button>
             </div>
             <div className="panel-body">
               <form className="filter-row" onSubmit={submitDashboardSearch}>
@@ -1009,25 +1213,30 @@ export default function ConsolePage() {
                     {dashboardTokens.items.map((token, index) => {
                       const statusValue = activeStatus(token);
                       return (
-                        <tr key={`${token.app_uid}-${token.typ}-${token.created_at}-${index}`}>
+                        <tr
+                          aria-label={`Open token details for ${token.unique_key}`}
+                          className="token-row"
+                          key={`${token.app_uid}-${token.typ}-${token.created_at}-${index}`}
+                          onClick={() => openTokenModal(token)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              openTokenModal(token);
+                            }
+                          }}
+                          role="button"
+                          tabIndex={0}
+                        >
                           <td>{appsByUid.get(token.app_uid)?.name ?? token.app_uid}</td>
                           <td>{token.typ}</td>
                           <td>
                             <code>{token.unique_key}</code>
                           </td>
-                          <td>
-                            {renderSessionId(token, index)}
+                          <td className="session-preview">
+                            <code>{maskHalf(token.session_id)}</code>
                           </td>
                           <td>
-                            <span
-                              className={`status ${
-                                statusValue === "active"
-                                  ? "ok"
-                                  : statusValue === "revoked"
-                                    ? "danger"
-                                    : "off"
-                              }`}
-                            >
+                            <span className={`status ${tokenStatusClass(statusValue)}`}>
                               {statusValue}
                             </span>
                           </td>
@@ -1051,7 +1260,9 @@ export default function ConsolePage() {
             <div className="panel-header">
               <div>
                 <h2>3. Usage Graph</h2>
-                <span className="muted">{usage.bucket} / top 6 apps</span>
+                <span className="muted">
+                  {usage.bucket} / {USAGE_RANGE_LABELS[usage.bucket]} / top 6 apps
+                </span>
               </div>
               {renderUsageControls()}
             </div>
@@ -1061,6 +1272,8 @@ export default function ConsolePage() {
           </section>
         </div>
       </section>
+
+      {renderTokenModal()}
 
       {createModalOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={() => setCreateModalOpen(false)}>
